@@ -1,0 +1,5 @@
+device,ip,os
+xr-edge-01,192.0.2.10,iosxr
+xe-campus-01,192.0.2.20,iosxe
+nx-core-01,192.0.2.30,nxos
+eos-leaf-01,192.0.2.40,eos
