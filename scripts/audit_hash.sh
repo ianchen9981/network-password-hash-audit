@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-AUDIT_USER="${AUDIT_USER:-${USER:-}}"
+AUTH_MODE="${AUTH_MODE:-key}"
+AUDIT_USER="${AUDIT_USER:-}"
+AUDIT_PASSWORD="${AUDIT_PASSWORD:-}"
 RAW_DIR="${RAW_DIR:-raw}"
 GOLDEN_DIR="${GOLDEN_DIR:-examples/golden}"
 REPORT="${REPORT:-report.csv}"
-DEVICE_CSV="${1:-devices.csv}"
+DEVICE_CSV="devices.csv"
+ASKPASS_SCRIPT=''
 
-SSH_OPTS=(
-  -o BatchMode=yes
+SSH_COMMON_OPTS=(
   -o ConnectTimeout=10
   -o ConnectionAttempts=1
   -o ServerAliveInterval=5
@@ -22,6 +24,32 @@ die() {
   exit 1
 }
 
+usage() {
+  cat <<'EOF'
+Usage:
+  audit_hash.sh [--auth-mode key|password] [--prompt-password] [devices.csv]
+
+Options:
+  --auth-mode MODE     SSH authentication mode: key or password
+  --prompt-password    Shortcut for --auth-mode password
+  -h, --help           Show this help message
+
+Environment variables:
+  AUTH_MODE       Default auth mode when no CLI flag is set
+  AUDIT_USER      SSH username; prompted when empty
+  AUDIT_PASSWORD  Optional password for password mode; prompt is preferred
+  RAW_DIR         Raw output directory (default: raw)
+  GOLDEN_DIR      Golden hash directory (default: examples/golden)
+  REPORT          Report CSV path (default: report.csv)
+EOF
+}
+
+cleanup() {
+  if [[ -n "$ASKPASS_SCRIPT" && -f "$ASKPASS_SCRIPT" ]]; then
+    rm -f "$ASKPASS_SCRIPT"
+  fi
+}
+
 trim_whitespace() {
   local value="$1"
   value="${value#"${value%%[![:space:]]*}"}"
@@ -31,6 +59,46 @@ trim_whitespace() {
 
 sanitize_name() {
   printf '%s' "$1" | tr -c 'A-Za-z0-9._-' '_'
+}
+
+parse_args() {
+  while [[ $# -gt 0 ]]; do
+    case "$1" in
+      --auth-mode)
+        [[ $# -ge 2 ]] || die '--auth-mode requires a value'
+        AUTH_MODE="$2"
+        shift 2
+        ;;
+      --prompt-password)
+        AUTH_MODE='password'
+        shift
+        ;;
+      -h|--help)
+        usage
+        exit 0
+        ;;
+      --)
+        shift
+        break
+        ;;
+      -*)
+        die "unknown option: $1"
+        ;;
+      *)
+        [[ "$DEVICE_CSV" == 'devices.csv' ]] || die "unexpected extra argument: $1"
+        DEVICE_CSV="$1"
+        shift
+        ;;
+    esac
+  done
+
+  if [[ $# -gt 0 ]]; then
+    [[ "$DEVICE_CSV" == 'devices.csv' ]] || die "unexpected extra argument: $1"
+    DEVICE_CSV="$1"
+    shift
+  fi
+
+  [[ $# -eq 0 ]] || die "unexpected extra arguments: $*"
 }
 
 write_report_header() {
@@ -47,6 +115,47 @@ write_report_row() {
 
   printf '%s,%s,%s,%s,%s,%s\n' \
     "$device" "$ip" "$os" "$check_name" "$observed" "$status" >>"$REPORT"
+}
+
+validate_auth_mode() {
+  case "$AUTH_MODE" in
+    key|password)
+      ;;
+    *)
+      die "unsupported AUTH_MODE: $AUTH_MODE"
+      ;;
+  esac
+}
+
+prompt_for_user() {
+  if [[ -n "$AUDIT_USER" ]]; then
+    return 0
+  fi
+
+  [[ -t 0 ]] || die 'AUDIT_USER is empty and no interactive terminal is available'
+  read -r -p 'Audit username: ' AUDIT_USER
+  [[ -n "$AUDIT_USER" ]] || die 'AUDIT_USER is empty'
+}
+
+prompt_for_password() {
+  if [[ "$AUTH_MODE" != 'password' || -n "$AUDIT_PASSWORD" ]]; then
+    return 0
+  fi
+
+  [[ -t 0 ]] || die 'password mode requires an interactive terminal or AUDIT_PASSWORD'
+  read -r -s -p 'Audit password: ' AUDIT_PASSWORD
+  printf '\n' >&2
+  [[ -n "$AUDIT_PASSWORD" ]] || die 'AUDIT_PASSWORD is empty'
+}
+
+init_password_auth() {
+  umask 077
+  ASKPASS_SCRIPT="$(mktemp "${TMPDIR:-/tmp}/audit-hash-askpass.XXXXXX")"
+  cat >"$ASKPASS_SCRIPT" <<'EOF'
+#!/usr/bin/env bash
+printf '%s\n' "${AUDIT_PASSWORD:?AUDIT_PASSWORD is empty}"
+EOF
+  chmod 700 "$ASKPASS_SCRIPT"
 }
 
 normalize_hash_value() {
@@ -313,11 +422,30 @@ run_remote_command() {
   local command="$2"
   local raw_file="$3"
 
-  if ssh "${SSH_OPTS[@]}" "${AUDIT_USER}@${ip}" "$command" >"$raw_file" 2>&1; then
-    return 0
-  fi
-
-  return 1
+  case "$AUTH_MODE" in
+    key)
+      ssh \
+        "${SSH_COMMON_OPTS[@]}" \
+        -o BatchMode=yes \
+        -o PreferredAuthentications=publickey \
+        "${AUDIT_USER}@${ip}" \
+        "$command" >"$raw_file" 2>&1
+      ;;
+    password)
+      DISPLAY="${DISPLAY:-audit-hash}" \
+      SSH_ASKPASS="$ASKPASS_SCRIPT" \
+      SSH_ASKPASS_REQUIRE=force \
+      AUDIT_PASSWORD="$AUDIT_PASSWORD" \
+      ssh \
+        "${SSH_COMMON_OPTS[@]}" \
+        -o BatchMode=no \
+        -o PubkeyAuthentication=no \
+        -o PreferredAuthentications=password,keyboard-interactive \
+        -o NumberOfPasswordPrompts=1 \
+        "${AUDIT_USER}@${ip}" \
+        "$command" </dev/null >"$raw_file" 2>&1
+      ;;
+  esac
 }
 
 run_check() {
@@ -426,9 +554,17 @@ audit_csv() {
 }
 
 main() {
-  [[ -n "$AUDIT_USER" ]] || die 'AUDIT_USER is empty'
+  trap cleanup EXIT
+  parse_args "$@"
+  validate_auth_mode
   [[ -f "$DEVICE_CSV" ]] || die "device inventory not found: $DEVICE_CSV"
   command -v ssh >/dev/null 2>&1 || die 'ssh command not found'
+  prompt_for_user
+  prompt_for_password
+
+  if [[ "$AUTH_MODE" == 'password' ]]; then
+    init_password_auth
+  fi
 
   mkdir -p "$RAW_DIR"
   write_report_header

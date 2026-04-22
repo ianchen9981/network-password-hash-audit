@@ -4,6 +4,11 @@
 
 `scripts/audit_hash.sh` reads a device inventory CSV, logs into each device over SSH, runs fixed show commands per network OS, saves the raw command output under `raw/`, extracts the configured password hash from that output, compares it with a local golden file, and writes a summary report to `report.csv`.
 
+It supports two SSH authentication modes:
+
+- `key`: default mode for SSH key or agent-based login
+- `password`: prompts for username/password at runtime, then reuses them for the full batch run
+
 The parsing logic is intentionally strict:
 
 - It only looks for the exact command output shapes documented below.
@@ -106,12 +111,42 @@ The script uses only the following commands and output formats.
 
 The script supports these environment variables:
 
-- `AUDIT_USER`: SSH username. Defaults to the current local shell user.
+- `AUTH_MODE`: SSH authentication mode, `key` or `password`. Defaults to `key`.
+- `AUDIT_USER`: SSH username. Prompted when empty.
+- `AUDIT_PASSWORD`: Optional password for `password` mode. Interactive prompt is recommended so the password does not need to be exported or stored.
 - `RAW_DIR`: Raw command output directory. Defaults to `raw`.
 - `GOLDEN_DIR`: Golden hash directory. Defaults to `examples/golden`.
 - `REPORT`: Output CSV path. Defaults to `report.csv`.
 
 The default inventory file path is `devices.csv`. You can also pass a CSV path as the first argument.
+
+## Authentication Modes
+
+### Key Mode
+
+Default:
+
+```bash
+AUDIT_USER=netaudit ./scripts/audit_hash.sh examples/devices.csv
+```
+
+This mode keeps `BatchMode=yes` and is intended for SSH keys or `ssh-agent`.
+
+### Password Mode
+
+Interactive prompt:
+
+```bash
+./scripts/audit_hash.sh --auth-mode password examples/devices.csv
+```
+
+or:
+
+```bash
+./scripts/audit_hash.sh --prompt-password examples/devices.csv
+```
+
+When `AUDIT_USER` is empty, the script prompts for the username. In password mode it also prompts for the password with hidden input. The password is kept only in the running shell process and is not written to `devices.csv`, `report.csv`, `raw/`, or any repository file.
 
 ## Run Command
 
@@ -119,6 +154,12 @@ Minimal example from the repository root:
 
 ```bash
 AUDIT_USER=netaudit GOLDEN_DIR=examples/golden ./scripts/audit_hash.sh examples/devices.csv
+```
+
+Password-mode example:
+
+```bash
+GOLDEN_DIR=examples/golden ./scripts/audit_hash.sh --prompt-password examples/devices.csv
 ```
 
 Using the default input filename:
@@ -186,4 +227,5 @@ AUDIT_USER=netaudit GOLDEN_DIR=examples/golden ./scripts/audit_hash.sh examples/
 
 - If the device returns `redacted` or only asterisks, the script cannot do a precise hash comparison and reports `REDACTED`.
 - The parser is intentionally strict and only recognizes the documented fixed formats. Slightly different device output will be treated as `MISSING`.
-- The script expects SSH reachability and a non-interactive authentication method suitable for `BatchMode=yes`.
+- The script expects SSH reachability. Key mode is designed for non-interactive SSH login, while password mode prompts once and reuses the supplied credentials for the batch.
+- Password mode relies on OpenSSH `SSH_ASKPASS` support. This is standard on Linux systems with OpenSSH, but should still be validated in your target environment.
