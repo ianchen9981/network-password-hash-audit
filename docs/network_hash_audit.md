@@ -102,7 +102,7 @@ The script uses only the following commands and output formats.
 
 ### eos
 
-- Admin command: `show run section admin`
+- Admin command: `show running-config | include ^username admin\b`
 - Admin output: `username admin privilege 15 role network-admin secret sha512 <hash value>`
 - Enable command: `show run section enable password`
 - Enable output: `enable password sha512 <hash value>`
@@ -114,6 +114,7 @@ The script supports these environment variables:
 - `AUTH_MODE`: SSH authentication mode, `key` or `password`. Defaults to `key`.
 - `AUDIT_USER`: SSH username. Prompted when empty.
 - `AUDIT_PASSWORD`: Optional password for `password` mode. Interactive prompt is recommended so the password does not need to be exported or stored.
+- `SSH_LEGACY_COMPAT`: Set to `1` to allow legacy SSH algorithms such as `diffie-hellman-group14-sha1` and `ssh-rsa` for older devices.
 - `RAW_DIR`: Raw command output directory. Defaults to `raw`.
 - `GOLDEN_DIR`: Golden hash directory. Defaults to `examples/golden`.
 - `REPORT`: Output CSV path. Defaults to `report.csv`.
@@ -160,6 +161,12 @@ Password-mode example:
 
 ```bash
 GOLDEN_DIR=examples/golden ./scripts/audit_hash.sh --prompt-password examples/devices.csv
+```
+
+Password-mode example for older SSH devices:
+
+```bash
+AUDIT_USER=admin AUDIT_PASSWORD=lab123 SSH_LEGACY_COMPAT=1 ./scripts/audit_hash.sh --auth-mode password devices.csv
 ```
 
 Using the default input filename:
@@ -229,3 +236,4 @@ AUDIT_USER=netaudit GOLDEN_DIR=examples/golden ./scripts/audit_hash.sh examples/
 - The parser is intentionally strict and only recognizes the documented fixed formats. Slightly different device output will be treated as `MISSING`.
 - The script expects SSH reachability. Key mode is designed for non-interactive SSH login, while password mode prompts once and reuses the supplied credentials for the batch.
 - Password mode relies on OpenSSH `SSH_ASKPASS` support. This is standard on Linux systems with OpenSSH, but should still be validated in your target environment.
+- Some older devices require legacy SSH algorithms that are disabled by default on newer Linux distributions. Use `SSH_LEGACY_COMPAT=1` only when needed because it lowers SSH security for that run.

@@ -4,6 +4,7 @@ set -euo pipefail
 AUTH_MODE="${AUTH_MODE:-key}"
 AUDIT_USER="${AUDIT_USER:-}"
 AUDIT_PASSWORD="${AUDIT_PASSWORD:-}"
+SSH_LEGACY_COMPAT="${SSH_LEGACY_COMPAT:-0}"
 RAW_DIR="${RAW_DIR:-raw}"
 GOLDEN_DIR="${GOLDEN_DIR:-examples/golden}"
 REPORT="${REPORT:-report.csv}"
@@ -38,6 +39,7 @@ Environment variables:
   AUTH_MODE       Default auth mode when no CLI flag is set
   AUDIT_USER      SSH username; prompted when empty
   AUDIT_PASSWORD  Optional password for password mode; prompt is preferred
+  SSH_LEGACY_COMPAT Enable old SSH algorithms for legacy devices when set to 1
   RAW_DIR         Raw output directory (default: raw)
   GOLDEN_DIR      Golden hash directory (default: examples/golden)
   REPORT          Report CSV path (default: report.csv)
@@ -125,6 +127,18 @@ validate_auth_mode() {
       die "unsupported AUTH_MODE: $AUTH_MODE"
       ;;
   esac
+}
+
+append_legacy_ssh_opts() {
+  if [[ "$SSH_LEGACY_COMPAT" != '1' ]]; then
+    return 0
+  fi
+
+  SSH_COMMON_OPTS+=(
+    -o KexAlgorithms=+diffie-hellman-group14-sha1
+    -o HostKeyAlgorithms=+ssh-rsa
+    -o PubkeyAcceptedAlgorithms=+ssh-rsa
+  )
 }
 
 prompt_for_user() {
@@ -332,7 +346,7 @@ remote_command_for() {
       printf '%s\n' 'show run | section admin'
       ;;
     eos:admin)
-      printf '%s\n' 'show run section admin'
+      printf '%s\n' 'show running-config | include ^username admin\b'
       ;;
     eos:enable)
       printf '%s\n' 'show run section enable password'
@@ -557,6 +571,7 @@ main() {
   trap cleanup EXIT
   parse_args "$@"
   validate_auth_mode
+  append_legacy_ssh_opts
   [[ -f "$DEVICE_CSV" ]] || die "device inventory not found: $DEVICE_CSV"
   command -v ssh >/dev/null 2>&1 || die 'ssh command not found'
   prompt_for_user
